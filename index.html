@@ -1,44 +1,41 @@
 <!doctype html>
 <html lang="es">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Ping Pong</title>
-    <link rel="stylesheet" href="./style.css" />
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Breakout Retro</title>
+<link rel="stylesheet" href="./style.css" />
 </head>
 <body>
-  <div class="container">
+  <div class="wrap">
     <header>
-      <h1>Ping Pong Retro</h1>
-      <div class="controls">W/S = jugador izquierdo • Flechas = jugador derecho • P = pausar • R = reiniciar • D = modo IA</div>
+      <h1>Breakout Retro</h1>
+      <div class="controls small">A/D o Flechas = mover • Barra = lanzar bola • P = pausar • R = reiniciar</div>
     </header>
 
-    <div class="game-card">
-      <div class="canvas-wrap">
-        <canvas id="game" width="900" height="500"></canvas>
+    <div class="card">
+      <div style="position:relative;">
+        <canvas id="game" width="900" height="520"></canvas>
         <div class="scanlines"></div>
       </div>
 
       <div class="hud">
-        <div class="score">Jugador A: <span id="scoreA">0</span></div>
-        <div class="small">Objetivo: 11 puntos • Modo: <span id="modeLabel">2 jugadores</span></div>
-        <div class="score">Jugador B: <span id="scoreB">0</span></div>
+        <div class="score">Puntos: <span id="score">0</span></div>
+        <div class="small">Nivel: <span id="level">1</span> • Ladrillos especiales en dorado</div>
+        <div class="lives">Vidas: <span id="lives">3</span></div>
       </div>
 
-      <div style="display:flex;justify-content:center;margin-top:10px;gap:8px">
-        <div class="settings">
-          <button id="toggleAI" class="btn">Cambiar IA</button>
-          <button id="toggleSound" class="btn">Sonidos: ON</button>
-          <label style="color:rgba(255,255,255,0.7);font-size:13px;margin-left:8px">Dificultad IA</label>
-          <input id="aiRange" type="range" min="0.06" max="0.26" step="0.01" value="0.14" />
-        </div>
+      <div class="controls-row">
+        <button id="btnLaunch" class="btn">Lanzar bola</button>
+        <button id="btnReset" class="btn">Reiniciar</button>
+        <button id="btnSound" class="btn">Sonidos: ON</button>
+        <label class="small" style="margin-left:8px">Dificultad: </label>
+        <input id="difficulty" type="range" min="0.8" max="1.6" step="0.05" value="1.0" />
       </div>
 
-      <footer>
-        Hecho con ♥ Por DanielDev87 Estilo retro neón. Pulsa el canvas o una tecla para activar audio (requisito del navegador).
-      </footer>
+      <footer>Hecho con 😎 por DanielDev87 estilo retro — Música y efectos por WebAudio. Toca el canvas o presiona una tecla para activar audio.</footer>
     </div>
   </div>
-    <script src="./index.js"></script>
+  <script src="./index.js"></script>
 </body>
 </html>

@@ -1,321 +1,309 @@
 const canvas = document.getElementById('game');
-  const ctx = canvas.getContext('2d');
+const ctx = canvas.getContext('2d');
 
-  // Configuración
-  const WIDTH = canvas.width;
-  const HEIGHT = canvas.height;
-  const paddle = {w:10, h:90, speed:6};
-  const ballRadius = 8;
-  let left = {x:20, y:(HEIGHT-90)/2, vy:0, score:0};
-  let right = {x:WIDTH-20-10, y:(HEIGHT-90)/2, vy:0, score:0};
-  let ball = {x:WIDTH/2, y:HEIGHT/2, vx:5, vy:3, r:ballRadius};
-  let paused = false; let playing = true;
-  let modeAI = false;
-  let aiDifficulty = parseFloat(document.getElementById('aiRange').value);
+const W = canvas.width, H = canvas.height;
+const paddle = {w:120, h:14, x: (W-120)/2, y: H-60, speed:7};
+const ball = {r:8, x: W/2, y: paddle.y - 10, vx:0, vy:0, stuck:true};
+let bricks = [];
+const rowsBase = 5; const cols = 12;
+let score = 0, lives = 3, level = 1;
+let paused = false;
+let soundEnabled = true;
+const difficultySlider = document.getElementById('difficulty');
 
-  // DOM
-  const scoreA = document.getElementById('scoreA');
-  const scoreB = document.getElementById('scoreB');
-  const modeLabel = document.getElementById('modeLabel');
-  const toggleAI = document.getElementById('toggleAI');
-  const toggleSoundBtn = document.getElementById('toggleSound');
-  const aiRange = document.getElementById('aiRange');
+const scoreEl = document.getElementById('score');
+const livesEl = document.getElementById('lives');
+const levelEl = document.getElementById('level');
+const btnLaunch = document.getElementById('btnLaunch');
+const btnReset = document.getElementById('btnReset');
+const btnSound = document.getElementById('btnSound');
 
-  // WebAudio Setup
-  const AudioContext = window.AudioContext || window.webkitAudioContext;
-  let audioCtx = AudioContext ? new AudioContext() : null;
-  let soundEnabled = true;
-  let ambientGainNode = null;
-  let ambientInterval = null;
+const AudioContext = window.AudioContext || window.webkitAudioContext;
+let audioCtx = AudioContext ? new AudioContext() : null;
+if(audioCtx && audioCtx.state === 'suspended'){
+  const resume = () => { audioCtx.resume().catch(()=>{}); window.removeEventListener('pointerdown', resume); window.removeEventListener('keydown', resume); };
+  window.addEventListener('pointerdown', resume);
+  window.addEventListener('keydown', resume);
+}
 
-  // Ensure audio starts only after user interaction (required by many browsers)
-  function enableAudioOnInteraction() {
-    if(!audioCtx) return;
-    if(audioCtx.state === 'suspended') {
-      const resume = () => {
-        audioCtx.resume().then(() => {
-          startAmbient();
-        }).catch(()=>{});
-        window.removeEventListener('pointerdown', resume);
-        window.removeEventListener('keydown', resume);
-      };
-      window.addEventListener('pointerdown', resume);
-      window.addEventListener('keydown', resume);
-    } else {
-      startAmbient();
+// Simple sound helpers
+function playTone(freq=440, dur=0.12, type='sine', volume=0.04){
+  if(!audioCtx || !soundEnabled) return;
+  const o = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.value = 0.0001;
+  o.connect(g); g.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+  g.gain.exponentialRampToValueAtTime(volume, now + 0.01);
+  o.start(now);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+  o.stop(now + dur + 0.02);
+}
+
+function playHit(){ playTone(750,0.06,'square',0.045); }
+function playBrick(){ playTone(520,0.10,'sawtooth',0.05); }
+function playLife(){ playTone(220,0.18,'triangle',0.06); }
+function playWin(){ playTone(900,0.4,'sine',0.06); }
+
+// Setup bricks
+function buildBricks(level=1){
+  bricks = [];
+  const rows = rowsBase + Math.floor(level/2);
+  const padding = 8;
+  const offsetTop = 60;
+  const brickWidth = Math.floor((W - (cols+1)*padding) / cols);
+  const brickHeight = 20;
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      const x = padding + c*(brickWidth + padding);
+      const y = offsetTop + r*(brickHeight + padding);
+      // Some bricks golden every few positions
+      const special = (r + c + level) % 13 === 0;
+      const hits = special ? 2 : 1;
+      bricks.push({x,y,w:brickWidth,h:brickHeight,alive:true,special,hits});
     }
   }
+}
 
-  // Basic tone generator helper
-  function playTone({freq=440, duration=0.08, type='sine', gain=0.05, when=0}) {
-    if(!audioCtx || !soundEnabled) return;
-    const o = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
-    o.type = type;
-    o.frequency.value = freq;
-    g.gain.value = 0.0001;
-    o.connect(g); g.connect(audioCtx.destination);
-    const now = audioCtx.currentTime + when;
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(gain, now + 0.01);
-    o.start(now);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    o.stop(now + duration + 0.02);
+// Reset ball on paddle
+function stickBall(){
+  ball.stuck = true;
+  ball.vx = 0; ball.vy = 0;
+  ball.x = paddle.x + paddle.w/2;
+  ball.y = paddle.y - ball.r - 2;
+}
+
+// Launch ball
+function launchBall(){
+  if(!ball.stuck) return;
+  const angle = (Math.random()*Math.PI/3) + Math.PI/6; // 30-90 deg
+  const speed = 5 * parseFloat(difficultySlider.value);
+  ball.vx = speed * Math.cos(angle) * (Math.random()<0.5?-1:1);
+  ball.vy = -Math.abs(speed * Math.sin(angle));
+  ball.stuck = false;
+  if(soundEnabled) playTone(660,0.08,'square',0.05);
+}
+
+// Update UI
+function updateUI(){ scoreEl.textContent = score; livesEl.textContent = lives; levelEl.textContent = level; }
+
+// Controls
+const keys = {};
+window.addEventListener('keydown', e=>{
+  keys[e.key.toLowerCase()] = true;
+  if(e.key === ' '){ launchBall(); }
+  if(e.key === 'p' || e.key === 'P'){ paused = !paused; }
+  if(e.key === 'r' || e.key === 'R'){ resetGame(); }
+  if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{});
+});
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
+
+// Touch support: move paddle by touch
+canvas.addEventListener('touchstart', e=>{
+  const t = e.touches[0];
+  const rect = canvas.getBoundingClientRect();
+  const x = t.clientX - rect.left;
+  paddle.x = Math.max(0, Math.min(W - paddle.w, x - paddle.w/2));
+  stickBall();
+}, {passive:true});
+canvas.addEventListener('touchmove', e=>{
+  const t = e.touches[0];
+  const rect = canvas.getBoundingClientRect();
+  const x = t.clientX - rect.left;
+  paddle.x = Math.max(0, Math.min(W - paddle.w, x - paddle.w/2));
+  if(ball.stuck) stickBall();
+}, {passive:true});
+
+// Game logic
+function resetLevel(){
+  buildBricks(level);
+  stickBall();
+}
+
+function resetGame(){
+  score = 0; lives = 3; level = 1;
+  updateUI();
+  resetLevel();
+  if(soundEnabled) playTone(330,0.08,'square',0.05);
+}
+
+function nextLevel(){
+  level++;
+  resetLevel();
+  if(soundEnabled) playWin();
+}
+
+function rectsCollide(a,b){
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+function update(){
+  if(paused) return;
+  // paddle movement
+  if(keys['arrowleft'] || keys['a']) paddle.x -= paddle.speed;
+  if(keys['arrowright'] || keys['d']) paddle.x += paddle.speed;
+  paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x));
+
+  // ball on paddle?
+  if(ball.stuck){
+    ball.x = paddle.x + paddle.w/2;
+    ball.y = paddle.y - ball.r - 2;
+    return;
   }
 
-  // Sonidos específicos
-  function soundWall(){ playTone({freq:1200, duration:0.03, type:'sine', gain:0.03}); }
-  function soundPaddle(){ 
-    // pequeño arpegio para impacto
-    playTone({freq:700, duration:0.04, type:'square', gain:0.045});
-    playTone({freq:900, duration:0.03, type:'sawtooth', gain:0.02, when:0.03});
-  }
-  function soundScore(){
-    // bajo golpe y nota alta
-    playTone({freq:200, duration:0.18, type:'triangle', gain:0.05});
-    playTone({freq:900, duration:0.22, type:'sine', gain:0.035, when:0.06});
-  }
+  // move ball
+  ball.x += ball.vx; ball.y += ball.vy;
 
-  // Ambient / música sencilla (bucle suave). Crea un bajo y una secuencia de notas periódica.
-  function startAmbient(){
-    if(!audioCtx || ambientInterval) return;
-    ambientGainNode = audioCtx.createGain();
-    ambientGainNode.gain.value = 0.03;
-    ambientGainNode.connect(audioCtx.destination);
+  // wall collisions
+  if(ball.x - ball.r < 0){ ball.x = ball.r; ball.vx *= -1; if(soundEnabled) playHit(); }
+  if(ball.x + ball.r > W){ ball.x = W - ball.r; ball.vx *= -1; if(soundEnabled) playHit(); }
+  if(ball.y - ball.r < 0){ ball.y = ball.r; ball.vy *= -1; if(soundEnabled) playHit(); }
 
-    // Small repeating ambient pattern (creates short tones every 350ms)
-    const notes = [110,138.59,164.81,207.65]; // notas de una progresión
-    let idx = 0;
-    ambientInterval = setInterval(()=>{
-      if(!soundEnabled) return;
-      const freq = notes[idx % notes.length];
-      const o = audioCtx.createOscillator();
-      o.type = 'sine';
-      o.frequency.value = freq;
-      const g = audioCtx.createGain();
-      g.gain.value = 0.0001;
-      o.connect(g); g.connect(ambientGainNode);
-      const now = audioCtx.currentTime;
-      g.gain.exponentialRampToValueAtTime(0.04, now + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
-      o.start(now);
-      o.stop(now + 0.3);
-      idx++;
-    }, 360);
+  // paddle collision
+  const paddleRect = {x: paddle.x, y: paddle.y, w: paddle.w, h: paddle.h};
+  const ballRect = {x: ball.x - ball.r, y: ball.y - ball.r, w: ball.r*2, h: ball.r*2};
+  if(rectsCollide(ballRect, paddleRect) && ball.vy > 0){
+    // compute hit relative
+    const hitPos = (ball.x - (paddle.x + paddle.w/2)) / (paddle.w/2); // -1..1
+    const angle = hitPos * (Math.PI/3); // -60..60 deg
+    const speed = Math.hypot(ball.vx, ball.vy) * 1.02;
+    ball.vx = speed * Math.sin(angle);
+    ball.vy = -Math.abs(speed * Math.cos(angle));
+    ball.y = paddle.y - ball.r - 1;
+    if(soundEnabled) playTone(720,0.05,'square',0.05);
   }
 
-  function stopAmbient(){
-    if(ambientInterval){ clearInterval(ambientInterval); ambientInterval = null; }
-    if(ambientGainNode){ ambientGainNode.disconnect(); ambientGainNode = null; }
-  }
-
-  // Initialize audio context and ambient on first click/key
-  if(audioCtx) enableAudioOnInteraction();
-
-  // keyboard
-  const keys = {};
-  window.addEventListener('keydown', e=>{
-    keys[e.key.toLowerCase()] = true;
-    if(e.key === 'p' || e.key === 'P') { paused = !paused; }
-    if(e.key === 'r' || e.key === 'R') { resetGame(); }
-    if(e.key === 'd' || e.key === 'D') { toggleAImode(); }
-    // resume audio on any key (some browsers)
-    if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume().then(startAmbient).catch(()=>{});
-  });
-  window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()] = false; });
-
-  function resetBall(direction){
-    ball.x = WIDTH/2; ball.y = HEIGHT/2;
-    const speed = 5 + Math.random() * 1.2;
-    const angle = (Math.random() * Math.PI/3) - Math.PI/6;
-    ball.vx = (direction || (Math.random()<0.5?1:-1)) * speed * Math.cos(angle);
-    ball.vy = speed * Math.sin(angle);
-  }
-
-  function resetGame(){
-    left.score = 0; right.score = 0; updateScores();
-    resetBall((Math.random()<0.5?1:-1));
-    paused = false; playing = true;
-    if(soundEnabled) playTone({freq:330, duration:0.08, type:'square', gain:0.05});
-  }
-
-  function updateScores(){ scoreA.textContent = left.score; scoreB.textContent = right.score; }
-
-  // IA simple
-  function aiMove(){
-    const predicted = ball.y;
-    const center = right.y + paddle.h/2;
-    const diff = predicted - center;
-    right.vy = diff * aiDifficulty;
-    right.y += right.vy;
-    right.y = Math.max(0, Math.min(HEIGHT - paddle.h, right.y));
-  }
-
-  function clampPaddles(){
-    left.y = Math.max(0, Math.min(HEIGHT - paddle.h, left.y));
-    right.y = Math.max(0, Math.min(HEIGHT - paddle.h, right.y));
-  }
-
-  function update(){
-    if(paused || !playing) return;
-
-    // Controls left (W/S)
-    if(keys['w']) left.y -= paddle.speed;
-    if(keys['s']) left.y += paddle.speed;
-
-    // Controls right or AI
-    if(!modeAI){
-      if(keys['arrowup']) right.y -= paddle.speed;
-      if(keys['arrowdown']) right.y += paddle.speed;
-    } else {
-      aiMove();
-    }
-
-    clampPaddles();
-
-    // Move ball
-    ball.x += ball.vx; ball.y += ball.vy;
-
-    // Top / bottom collision
-    if(ball.y - ball.r < 0){ ball.y = ball.r; ball.vy *= -1; if(soundEnabled) soundWall(); }
-    if(ball.y + ball.r > HEIGHT){ ball.y = HEIGHT - ball.r; ball.vy *= -1; if(soundEnabled) soundWall(); }
-
-    // Left paddle collision
-    if(ball.x - ball.r < left.x + paddle.w){
-      if(ball.y > left.y && ball.y < left.y + paddle.h){
-        ball.x = left.x + paddle.w + ball.r;
-        ball.vx *= -1.06;
-        const hitPos = (ball.y - (left.y + paddle.h/2)) / (paddle.h/2);
-        ball.vy += hitPos * 3;
-        if(soundEnabled) soundPaddle();
-      }
-    }
-
-    // Right paddle collision
-    if(ball.x + ball.r > right.x){
-      if(ball.y > right.y && ball.y < right.y + paddle.h){
-        ball.x = right.x - ball.r;
-        ball.vx *= -1.06;
-        const hitPos = (ball.y - (right.y + paddle.h/2)) / (paddle.h/2);
-        ball.vy += hitPos * 3;
-        if(soundEnabled) soundPaddle();
-      }
-    }
-
-    // Score conditions
-    if(ball.x + ball.r < 0){
-      right.score += 1; updateScores(); if(soundEnabled) soundScore(); resetBall(1);
-    }
-    if(ball.x - ball.r > WIDTH){
-      left.score += 1; updateScores(); if(soundEnabled) soundScore(); resetBall(-1);
-    }
-
-    // Win
-    const WIN = 11;
-    if(left.score >= WIN || right.score >= WIN){
-      playing = false; paused = true;
-      if(soundEnabled) playTone({freq:1200, duration:0.4, type:'square', gain:0.06});
-    }
-  }
-
-  // Drawing
-  function drawNet(){
-    const gap = 18; const lineH = 12; const x = WIDTH/2 -1;
-    ctx.fillStyle = 'rgba(57,255,20,0.06)';
-    for(let y=0;y<HEIGHT;y+=gap){ ctx.fillRect(x, y, 2, lineH); }
-  }
-
-  function draw(){
-    ctx.clearRect(0,0,WIDTH,HEIGHT);
-
-    // background gradient
-    const g = ctx.createLinearGradient(0,0,0,HEIGHT);
-    g.addColorStop(0,'rgba(9,12,25,0.6)'); g.addColorStop(1,'rgba(2,6,12,0.6)');
-    ctx.fillStyle = g; ctx.fillRect(0,0,WIDTH,HEIGHT);
-
-    // grid lines
-    ctx.strokeStyle = 'rgba(255,255,255,0.03)'; ctx.lineWidth = 1;
-    for(let i=0;i<WIDTH;i+=24){ ctx.beginPath(); ctx.moveTo(i,0); ctx.lineTo(i,HEIGHT); ctx.stroke(); }
-
-    drawNet();
-
-    // paddles
-    ctx.fillStyle = '#39ff14';
-    roundRect(ctx, left.x, left.y, paddle.w, paddle.h, 6, true);
-    roundRect(ctx, right.x, right.y, paddle.w, paddle.h, 6, true);
-
-    // ball
-    ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2); ctx.fill();
-
-    // score center
-    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.font = '18px monospace'; ctx.textAlign='center';
-    ctx.fillText(left.score + ' — ' + right.score, WIDTH/2, 28);
-
-    // pause / end overlay
-    if(paused){
-      ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.fillRect(WIDTH/2 - 220, HEIGHT/2 - 40, 440, 80);
-      ctx.fillStyle = '#ffd600'; ctx.font = '20px Arial'; ctx.textAlign='center';
-      if(!playing){
-        const winner = left.score>right.score ? 'Jugador A gana!' : 'Jugador B gana!';
-        ctx.fillText(winner + ' Presiona R para reiniciar', WIDTH/2, HEIGHT/2 + 8);
+  // bricks collision
+  for(let i=0;i<bricks.length;i++){
+    const b = bricks[i];
+    if(!b.alive) continue;
+    const rect = {x:b.x, y:b.y, w:b.w, h:b.h};
+    if(rectsCollide(ballRect, rect)){
+      // simple collision response: invert vy or vx depending on side
+      // compute center differences
+      const overlapX = (ball.x) - (b.x + b.w/2);
+      const overlapY = (ball.y) - (b.y + b.h/2);
+      if(Math.abs(overlapX) > Math.abs(overlapY)){
+        ball.vx *= -1;
       } else {
-        ctx.fillText('PAUSA - Presiona P para continuar', WIDTH/2, HEIGHT/2 + 8);
+        ball.vy *= -1;
       }
+
+      b.hits--;
+      if(b.hits <= 0){ b.alive = false; score += (b.special ? 150 : 50); if(soundEnabled) playBrick(); }
+      else { score += (b.special ? 75 : 25); if(soundEnabled) playHit(); }
+      updateUI();
+      break; // only one brick per frame
     }
   }
 
-  function roundRect(ctx, x, y, w, h, r, fill){
-    ctx.beginPath(); ctx.moveTo(x+r,y);
-    ctx.arcTo(x+w,y,x+w,y+h,r);
-    ctx.arcTo(x+w,y+h,x,y+h,r);
-    ctx.arcTo(x,y+h,x,y,r);
-    ctx.arcTo(x,y,x+w,y,r);
-    ctx.closePath(); if(fill) ctx.fill(); else ctx.stroke();
-  }
-
-  function loop(){ update(); draw(); requestAnimationFrame(loop); }
-
-  // Mobile touch: tocar lado izquierdo/derecho para mover la paleta
-  canvas.addEventListener('touchstart', e=>{
-    const t = e.touches[0]; const rect = canvas.getBoundingClientRect();
-    const x = t.clientX - rect.left; const y = t.clientY - rect.top;
-    if(x < WIDTH/2) left.y = Math.max(0, Math.min(HEIGHT - paddle.h, y - paddle.h/2));
-    else right.y = Math.max(0, Math.min(HEIGHT - paddle.h, y - paddle.h/2));
-    // resume audio if needed
-    if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume().then(startAmbient).catch(()=>{});
-  }, {passive:false});
-
-  // Buttons and UI
-  toggleAI.addEventListener('click', toggleAImode);
-  toggleSoundBtn.addEventListener('click', ()=>{
-    soundEnabled = !soundEnabled;
-    toggleSoundBtn.textContent = 'Sonidos: ' + (soundEnabled ? 'ON' : 'OFF');
-    if(!soundEnabled) stopAmbient();
-    else {
-      if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume().then(startAmbient).catch(()=>{});
-      else startAmbient();
+  // check falling below
+  if(ball.y - ball.r > H){
+    lives--;
+    updateUI();
+    if(soundEnabled) playLife();
+    if(lives <= 0){
+      // game over -> reset
+      paused = true;
+      setTimeout(()=>{ alert('Game Over — Reiniciando nivel.'); resetGame(); paused = false; }, 80);
+    } else {
+      stickBall();
     }
-  });
-  aiRange.addEventListener('input', (e)=>{ aiDifficulty = parseFloat(e.target.value); });
-
-  function toggleAImode(){
-    modeAI = !modeAI;
-    modeLabel.textContent = modeAI ? 'IA (derecha)' : '2 jugadores';
-    toggleAI.textContent = modeAI ? 'Modo: IA' : 'Modo: 2 jugadores';
-    // small feedback sound
-    if(soundEnabled) playTone({freq:520, duration:0.06, type:'sine', gain:0.03});
   }
 
-  // Small console helper
-  window.__PINGPONG = {
-    setAIDifficulty(v){ aiDifficulty = v; aiRange.value = v; console.log('aiDifficulty =',v); },
-    toggleAI(){ toggleAImode(); },
-    toggleSound(){ toggleSoundBtn.click(); }
-  };
+  // check level cleared
+  const anyAlive = bricks.some(b=>b.alive);
+  if(!anyAlive){
+    // increase difficulty slightly
+    setTimeout(()=>{ nextLevel(); updateUI(); }, 250);
+  }
 
-  // Init
-  resetGame();
-  loop();
+  // cap speeds to avoid runaway
+  const maxSpeed = 12 * parseFloat(difficultySlider.value);
+  if(Math.abs(ball.vx) > maxSpeed) ball.vx = Math.sign(ball.vx) * maxSpeed;
+  if(Math.abs(ball.vy) > maxSpeed) ball.vy = Math.sign(ball.vy) * maxSpeed;
+}
 
-  // Start ambient only after user interacts (or immediately if audio already running)
-  if(audioCtx && audioCtx.state !== 'suspended') startAmbient();
+// Draw
+function drawGrid(){
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  for(let x=0;x<W;x+=28){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+
+  // background
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'rgba(3,6,20,0.95)'); g.addColorStop(1,'rgba(0,1,6,0.95)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  drawGrid();
+
+  // draw bricks
+  for(const b of bricks){
+    if(!b.alive) continue;
+    if(b.special){
+      ctx.fillStyle = 'linear-gradient(90deg, #ffd600, #ffb84d)'; // not used, fallback below
+      ctx.fillStyle = '#ffcf6b';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      // shine
+      ctx.fillStyle = 'rgba(255,255,255,0.06)';
+      ctx.fillRect(b.x+2, b.y+2, Math.max(8, b.w/3), 4);
+    } else {
+      ctx.fillStyle = '#39ff14';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
+  }
+
+  // paddle
+  ctx.fillStyle = '#39ff14';
+  roundRect(ctx, paddle.x, paddle.y, paddle.w, paddle.h, 8, true);
+
+  // ball
+  ctx.beginPath(); ctx.fillStyle = '#ffd600'; ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI*2); ctx.fill();
+
+  // HUD small
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  ctx.font = '14px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('Score: ' + score, 12, 22);
+  ctx.textAlign = 'right';
+  ctx.fillText('Level: ' + level, W-12, 22);
+}
+
+function roundRect(ctx,x,y,w,h,r,fill){
+  ctx.beginPath(); ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath(); if(fill) ctx.fill(); else ctx.stroke();
+}
+
+function loop(){
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// Buttons
+btnLaunch.addEventListener('click', ()=>{ launchBall(); });
+btnReset.addEventListener('click', ()=>{ resetGame(); });
+btnSound.addEventListener('click', ()=>{
+  soundEnabled = !soundEnabled;
+  btnSound.textContent = 'Sonidos: ' + (soundEnabled ? 'ON' : 'OFF');
+  if(!soundEnabled && audioCtx && audioCtx.state !== 'suspended') audioCtx.suspend().catch(()=>{});
+  else if(audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{});
+});
+
+// Init
+buildBricks(level);
+stickBall();
+updateUI();
+loop();
